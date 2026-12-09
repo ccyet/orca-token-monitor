@@ -35,7 +35,7 @@ orca plugin install ccyet/orca-token-monitor
 打开 **Settings → Plugins → Add plugin → From a Git URL…**，粘贴：
 
 ```text
-https://github.com/ccyet/orca-token-monitor#v0.2.0
+https://github.com/ccyet/orca-token-monitor#v0.2.1
 ```
 
 确认所需权限后启用即可。收录完成后亦可直接在 Orca 插件市场搜索 **Token Monitor** 安装（收录状态页：<https://orca.dev/plugins/ccyet/orca-token-monitor>）。

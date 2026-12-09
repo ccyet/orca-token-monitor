@@ -3,8 +3,39 @@
   "id": "token-monitor",
   "publisher": "ccyet",
   "name": "Token Monitor",
-  "version": "0.2.1",
-  "description": "Low-overhead session throughput and multi-agent token telemetry for the active workspace.",
+  "version": "0.2.2",
+  "description": "Live output tok/s, token and cache breakdown, and per-agent usage for the agents in your workspace. Reads local transcripts only; no network. 实时显示工作区里各智能体的输出速率、Token 与缓存拆解、按智能体归因的用量；只读本地会话记录，不联网。",
+  "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "Token Monitor: see how fast your agents really write, beside its panel showing 114.2 tok/s live"
+  },
+  "screenshots": [
+    {
+      "path": "images/panel-en-dark.png",
+      "alt": "The panel while agents work and after the turn: live tok/s, rate chart, token summary and usage by agent",
+      "caption": "Live rate, token breakdown and per-agent usage",
+      "theme": "dark"
+    },
+    {
+      "path": "images/panel-zh-dark.png",
+      "alt": "中文界面：智能体工作时与一轮结束后的面板，含实时速率、速率图、用量统计和按智能体归因",
+      "caption": "中文界面：实时速率、用量拆解、按智能体归因",
+      "theme": "dark"
+    },
+    {
+      "path": "images/panel-en-light.png",
+      "alt": "The panel while agents work and after the turn: live tok/s, rate chart, token summary and usage by agent",
+      "caption": "Live rate, token breakdown and per-agent usage",
+      "theme": "light"
+    },
+    {
+      "path": "images/panel-zh-light.png",
+      "alt": "中文界面：智能体工作时与一轮结束后的面板，含实时速率、速率图、用量统计和按智能体归因",
+      "caption": "中文界面：实时速率、用量拆解、按智能体归因",
+      "theme": "light"
+    }
+  ],
   "license": "MIT",
   "repository": "https://github.com/ccyet/orca-token-monitor",
   "engines": {

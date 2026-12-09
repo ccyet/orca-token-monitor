@@ -8,8 +8,8 @@ export function fmtTokens(v: number | null | undefined): string {
   const a = Math.abs(v)
   if (a < 1000) return String(Math.round(v))
   if (a < 100_000) return trim((v / 1000).toFixed(1)) + 'k'
-  if (a < 1_000_000) return Math.round(v / 1000) + 'k'
-  if (a < 1e9) return (v / 1e6).toFixed(a < 1e7 ? 2 : 1) + 'M'
+  if (a < 999_500) return Math.round(v / 1000) + 'k' // 999.5k and up would round to "1000k"
+  if (a < 999_950_000) return (v / 1e6).toFixed(a < 1e7 ? 2 : 1) + 'M'
   return (v / 1e9).toFixed(2) + 'B'
 }
 

@@ -23,6 +23,7 @@ import {
   TURN_GAP_MS,
   glyphs,
   isRateValid,
+  outInWindow,
   stepPeakRate,
   type RateEvent,
   type RateResult
@@ -37,11 +38,20 @@ const MAX_SEGMENTS = 32
 /** Blocks this recent keep 100 ms totals in a checkpoint; older ones 1 s totals. */
 const CHECKPOINT_BLOCK_MS = 40_000
 
-type Slot = { out: number; dur: number; minStart: number }
-type Block = Slot & { slots: Map<number, Slot> | null }
+/** `parts` lists `[start, out, …]` of each step once several steps share the slot's millisecond. */
+type Slot = { out: number; dur: number; minStart: number; parts?: number[] }
+/** A slot lists at most this many steps; past it the two shortest merge, so a long one stays exact. */
+const MAX_PARTS = 16
+/** A block whose earliest step began this long before it can be saved step by step in a checkpoint. */
+const LONG_STEP_MS = 2_000
+/** Step rows a checkpoint spends on such blocks, longest step first (the checkpoint stays small). */
+const EXACT_ROWS = 8
+/** `top` is the latest end in a block restored without slot detail. */
+type Block = Slot & { slots: Map<number, Slot> | null; top?: number }
 type Segment = { minStart: number; lastEnd: number; out: number; dur: number; n: number }
 export type Turn = { out: number; durMs: number; startMs: number; endMs: number }
-type Win = { out: number; dur: number; minStart: number; count: number }
+/** `eff` is the output generated inside the window (`outInWindow` per step); `out` the steps' whole output. */
+type Win = { out: number; dur: number; eff: number; minStart: number; count: number }
 
 /** An event the stream has counted in its rate state. */
 export type TrackedEvent = RateEvent & { counted?: boolean; phase?: number }
@@ -87,7 +97,7 @@ export class StreamRates {
     at: 0,
     now: 0,
     w: 0,
-    r: { out: 0, dur: 0, minStart: 0, count: 0 }
+    r: { out: 0, dur: 0, eff: 0, minStart: 0, count: 0 }
   }))
   private wnext = 0
 
@@ -140,6 +150,7 @@ export class StreamRates {
     b.out += out
     b.dur += dur
     if (start < b.minStart) b.minStart = start
+    if (b.top !== undefined && end > b.top) b.top = end
     const si = Math.floor(bi / 10)
     const sec = this.secs.get(si)
     if (sec) {
@@ -151,6 +162,21 @@ export class StreamRates {
       const off = end - bi * BLOCK_MS
       const s = b.slots.get(off)
       if (s) {
+        const p = s.parts ?? (s.parts = [s.minStart, s.out])
+        p.push(start, out)
+        if (p.length > MAX_PARTS * 2) {
+          // Merge the two latest starts (the shortest steps) into one entry.
+          let a = 0
+          let b = -1
+          for (let i = 2; i < p.length; i += 2) {
+            if (p[i] >= p[a]) {
+              b = a
+              a = i
+            } else if (b < 0 || p[i] > p[b]) b = i
+          }
+          p[b + 1] += p[a + 1]
+          p.splice(a, 2)
+        }
         s.out += out
         s.dur += dur
         if (start < s.minStart) s.minStart = start
@@ -176,7 +202,19 @@ export class StreamRates {
       if (s) {
         s.out -= out
         s.dur -= dur
-        if (s.out <= 0 && s.dur <= 0) b.slots.delete(off)
+        if (s.parts) {
+          // Drop this step from the shared slot and recompute the slot's earliest start.
+          const p = s.parts
+          for (let i = 0; i < p.length; i += 2)
+            if (p[i] === end - dur && p[i + 1] === out) {
+              p.splice(i, 2)
+              break
+            }
+          s.minStart = Number.POSITIVE_INFINITY
+          for (let i = 0; i < p.length; i += 2) if (p[i] < s.minStart) s.minStart = p[i]
+          if (p.length === 0) b.slots.delete(off)
+          else if (p.length === 2) s.parts = undefined
+        } else if (s.out <= 0 && s.dur <= 0) b.slots.delete(off)
       }
       b.minStart = Number.POSITIVE_INFINITY
       for (const x of b.slots.values()) if (x.minStart < b.minStart) b.minStart = x.minStart
@@ -201,7 +239,7 @@ export class StreamRates {
     if (end >= this.maxEnd) {
       this.maxEnd = 0
       for (const [k, x] of this.blocks) {
-        const top = x.slots && x.slots.size ? k * BLOCK_MS + Math.max(...x.slots.keys()) : k * BLOCK_MS + BLOCK_MS - 1
+        const top = x.slots && x.slots.size ? k * BLOCK_MS + Math.max(...x.slots.keys()) : (x.top ?? k * BLOCK_MS + BLOCK_MS - 1)
         if (top > this.maxEnd) this.maxEnd = top
       }
     }
@@ -236,13 +274,15 @@ export class StreamRates {
   /** Output, step time and earliest start of steps that ended in `[at − windowMs, at]`. */
   window(at: number, now: number, windowMs = AGG_WINDOW_MS): Win {
     // A few fixed cache slots (no key strings): snapshots ask for the same windows repeatedly.
-    for (const c of this.wcache) if (c.v === this.version && c.at === at && c.now === now && c.w === windowMs) return c.r
+    // Keyed on the window's real upper edge, so a held window (fixed `at`) is computed once.
+    const hi = Math.min(at, now + 2_000)
+    for (const c of this.wcache) if (c.v === this.version && c.at === at && c.now === hi && c.w === windowMs) return c.r
     const r = this.computeWindow(at, now, windowMs)
     const slot = this.wcache[this.wnext]
     this.wnext = (this.wnext + 1) % this.wcache.length
     slot.v = this.version
     slot.at = at
-    slot.now = now
+    slot.now = hi
     slot.w = windowMs
     slot.r = r
     return r
@@ -252,25 +292,54 @@ export class StreamRates {
     {
       const lo = at - windowMs
       const hi = Math.min(at, now + 2_000)
-      const r: Win = { out: 0, dur: 0, minStart: Number.POSITIVE_INFINITY, count: 0 }
+      const r: Win = { out: 0, dur: 0, eff: 0, minStart: Number.POSITIVE_INFINITY, count: 0 }
       if (hi < lo || this.blocks.size === 0) return r
       const loB = Math.floor(lo / BLOCK_MS)
       const hiB = Math.floor(hi / BLOCK_MS)
-      const take = (x: Slot) => {
+      const sum = (x: Slot) => {
         r.out += x.out
         r.dur += x.dur
         if (x.minStart < r.minStart) r.minStart = x.minStart
         r.count++
       }
-      const partial = (bi: number, b: Block) => {
-        if (!b.slots) {
-          // No slot detail (older than any live window boundary): judge the block by its range.
-          if (bi * BLOCK_MS >= lo && bi * BLOCK_MS + BLOCK_MS - 1 <= hi) take(b)
+      // Totals are taken whole while every step in them started inside the window. One that started
+      // before it is resolved down to its own step, which contributes only its share (`outInWindow`).
+      // Only the 10 s aggregate reads `eff`; the 30 s stream speed uses whole totals and skips this.
+      const share = windowMs === AGG_WINDOW_MS
+      const takeSlot = (t: number, x: Slot) => {
+        sum(x)
+        if (!share || x.minStart >= lo) r.eff += x.out
+        else if (x.parts) for (let i = 0; i < x.parts.length; i += 2) r.eff += outInWindow(x.parts[i], t, x.parts[i + 1], lo)
+        else r.eff += outInWindow(x.minStart, t, x.out, lo)
+      }
+      const takeBlock = (bi: number, b: Block) => {
+        if (!share || b.minStart >= lo) {
+          sum(b)
+          r.eff += b.out
+        } else if (b.slots) for (const [off, x] of b.slots) takeSlot(bi * BLOCK_MS + off, x)
+        else takeSlot(b.top ?? bi * BLOCK_MS + BLOCK_MS - 1, b) // restored totals: treated as one step
+      }
+      const takeSec = (si: number, sec: Slot) => {
+        if (!share || sec.minStart >= lo) {
+          sum(sec)
+          r.eff += sec.out
           return
         }
-        for (const [off, s] of b.slots) {
+        for (let k = si * 10; k < si * 10 + 10; k++) {
+          const b = this.blocks.get(k)
+          if (b) takeBlock(k, b)
+        }
+      }
+      const partial = (bi: number, b: Block) => {
+        if (!b.slots) {
+          // No slot detail. A restored block knows its latest end; a compacted one (older than any
+          // live window boundary) is judged by its range.
+          if (b.top !== undefined ? b.top >= lo && b.top <= hi : bi * BLOCK_MS >= lo && bi * BLOCK_MS + BLOCK_MS - 1 <= hi) takeBlock(bi, b)
+          return
+        }
+        for (const [off, x] of b.slots) {
           const t = bi * BLOCK_MS + off
-          if (t >= lo && t <= hi) take(s)
+          if (t >= lo && t <= hi) takeSlot(t, x)
         }
       }
       if (hiB - loB > 20) {
@@ -280,16 +349,16 @@ export class StreamRates {
         let bi = loB + 1
         while (bi < hiB && bi % 10 !== 0) {
           const b = this.blocks.get(bi++)
-          if (b) take(b)
+          if (b) takeBlock(bi - 1, b)
         }
         while (bi + 10 <= hiB) {
           const sec = this.secs.get(bi / 10)
-          if (sec) take(sec)
+          if (sec) takeSec(bi / 10, sec)
           bi += 10
         }
         while (bi < hiB) {
           const b = this.blocks.get(bi++)
-          if (b) take(b)
+          if (b) takeBlock(bi - 1, b)
         }
         const hb = this.blocks.get(hiB)
         if (hb) partial(hiB, hb)
@@ -298,13 +367,13 @@ export class StreamRates {
           const b = this.blocks.get(bi)
           if (!b) continue
           if (bi === loB || bi === hiB) partial(bi, b)
-          else take(b)
+          else takeBlock(bi, b)
         }
       } else {
         for (const [bi, b] of this.blocks) {
           if (bi < loB || bi > hiB) continue
           if (bi === loB || bi === hiB) partial(bi, b)
-          else take(b)
+          else takeBlock(bi, b)
         }
       }
       return r
@@ -354,6 +423,13 @@ export class StreamRates {
   /** The newest steps still valid at `now`, by end time. */
   steps(now: number): RateEvent[] {
     return this.ring.filter((e) => isRateValid(e, now))
+  }
+
+  /** Latest end among steps valid at `now` (0 = none): `maxEnd`, unless the clock moved back behind it. */
+  latestEnd(now: number): number {
+    if (this.maxEnd <= now + 2_000) return this.maxEnd
+    for (let i = this.ring.length - 1; i >= 0; i--) if (isRateValid(this.ring[i], now)) return this.ring[i].tEndMs
+    return 0
   }
 
   peak(now: number): number | null {
@@ -433,12 +509,39 @@ export class StreamRates {
     const edges = new Set<number>()
     for (const at of [now, this.maxEnd, now - AGG_WINDOW_MS, now - STREAM_WINDOW_MS, this.maxEnd - AGG_WINDOW_MS]) edges.add(Math.floor(at / BLOCK_MS))
     const blockFloor = Math.floor((this.maxEnd - CHECKPOINT_BLOCK_MS) / BLOCK_MS)
+    // A scope's 10 s window ends at or after this stream's newest step, so it can reach back this
+    // far into the stream. The share of a step that began before the window needs its own start
+    // time, so blocks there that hold a longer step are saved step by step, longest first, within
+    // a small row budget. The other blocks stay totals.
+    const exactFloor = Math.floor((this.maxEnd - AGG_WINDOW_MS - 2_000) / BLOCK_MS) - 1
+    const rowsOf = (b: Block) => {
+      let n = 0
+      for (const x of (b.slots as Map<number, Slot>).values()) n += x.parts ? x.parts.length / 2 : 1
+      return n
+    }
+    const exact = new Set<number>()
+    let left = EXACT_ROWS
+    const long: [number, Block][] = []
+    for (const [bi, b] of this.blocks) if (b.slots && bi >= exactFloor && !edges.has(bi) && bi * BLOCK_MS - b.minStart > LONG_STEP_MS) long.push([bi, b])
+    long.sort((p, q) => p[0] * BLOCK_MS - p[1].minStart - (q[0] * BLOCK_MS - q[1].minStart)).reverse()
+    for (const [bi, b] of long) {
+      const n = rowsOf(b)
+      if (n > left) continue
+      left -= n
+      exact.add(bi)
+    }
     const w: number[][] = []
     const wb: number[][] = []
     const secs = new Map<number, number[]>()
     for (const [bi, b] of this.blocks) {
-      if (b.slots && edges.has(bi)) {
-        for (const [off, x] of b.slots) w.push([bi * BLOCK_MS + off, x.out, x.dur, x.minStart])
+      if (b.slots && (edges.has(bi) || exact.has(bi))) {
+        // Steps that share a millisecond go out one row each while the block is small enough.
+        const split = exact.has(bi) || rowsOf(b) <= BLOCK_MS
+        for (const [off, x] of b.slots) {
+          const t = bi * BLOCK_MS + off
+          if (x.parts && split) for (let i = 0; i < x.parts.length; i += 2) w.push([t, x.parts[i + 1], t - x.parts[i], x.parts[i]])
+          else w.push([t, x.out, x.dur, x.minStart])
+        }
       } else if (bi >= blockFloor) {
         // Relative times keep it small: start as ms before the block, latest end as offset in it.
         wb.push([bi, b.out, b.dur, bi * BLOCK_MS - b.minStart, this.blockTop(bi, b) - bi * BLOCK_MS])
@@ -472,7 +575,7 @@ export class StreamRates {
       for (const off of b.slots.keys()) if (off > top) top = off
       return bi * BLOCK_MS + top
     }
-    return bi * BLOCK_MS + BLOCK_MS - 1
+    return b.top ?? bi * BLOCK_MS + BLOCK_MS - 1
   }
 
   /** Adds a block's totals without slot detail (restored history). */
@@ -483,7 +586,8 @@ export class StreamRates {
       b.dur += dur
       if (minStart < b.minStart) b.minStart = minStart
       b.slots = null
-    } else this.blocks.set(bi, { out, dur, minStart, slots: null })
+      b.top = Math.max(b.top ?? top, top)
+    } else this.blocks.set(bi, { out, dur, minStart, slots: null, top })
     const si = Math.floor(bi / 10)
     const sec = this.secs.get(si)
     if (sec) {
@@ -575,7 +679,7 @@ function windowRate(states: readonly StreamRates[], at: number, now: number): { 
   let minStart = Number.POSITIVE_INFINITY
   for (const s of states) {
     const w = s.window(at, now)
-    out += w.out
+    out += w.eff
     count += w.count
     if (w.minStart < minStart) minStart = w.minStart
   }
@@ -593,7 +697,8 @@ export function computeStreamRates(states: readonly StreamRates[], nowMs: number
   for (const s of states) {
     const p = s.peak(nowMs)
     if (p !== null && (peak === null || p > peak)) peak = p
-    if (s.maxEnd > latestEnd && s.maxEnd <= nowMs + 2_000) latestEnd = s.maxEnd
+    const end = s.latestEnd(nowMs)
+    if (end > latestEnd) latestEnd = end
   }
   const lastTurnTps = turnRate(scopeTurn(states))
   const sums = new Array<number>(SPARK_BUCKETS).fill(0)
@@ -626,7 +731,7 @@ export function computeStreamRates(states: readonly StreamRates[], nowMs: number
   if (workingCount > 0) {
     const since = workingSinceMs
     const genSince = hasLatest && (since === null || latestEnd >= since) ? latestEnd : since
-    if (win.count > 0) return { ...base, mode: 'LIVE', tps: win.tps, generatingSinceMs: genSince }
+    // The window that ends at the newest finished step, held until the next one lands (rates.ts).
     const recent = hasLatest && ((since !== null && latestEnd >= since) || nowMs - latestEnd <= HOLD_RECENT_MS)
     if (recent) {
       const held = windowRate(states, latestEnd, nowMs)

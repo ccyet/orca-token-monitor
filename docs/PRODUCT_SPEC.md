@@ -161,11 +161,12 @@ All velocity calculations are **pure functions of `UsageEvent { streamId, agent,
 3. **Aggregate Output Throughput (`hero.outputTokPerSec`)**:
    - **While live events exist in the `W = 10_000 ms` wall-clock window (`tEndMs >= nowMs - 10_000`)**:
      - Across all streams in the selected scope (workspace or single session):
-       $$\text{liveThroughput} = \frac{\sum_{e \in W} e.\text{outTokens}}{10.0}$$
+       $$\text{liveThroughput} = \frac{\sum_{e \in W} \text{outInWindow}(e)}{10.0}$$
+       where `outInWindow(e) = e.outTokens` when the step started inside `W`, else `round(e.outTokens × (tEndMs − windowStart) / (tEndMs − tStartMs))`: a step is logged once, at its end, so its output is spread evenly over its duration and a step longer than `W` counts only the share generated inside `W` (revised in v0.2.1; the earlier whole-step sum read a 110 s step eleven times too fast).
        *(Exception: if the earliest `tStartMs` in `W` began less than `10.0 s` ago, use `Math.max(1.0, (nowMs - minTStartMs) / 1000)` as the denominator so the very first 3-second step doesn't get artificially divided by 10s!)*
      - Because this is a wall-clock sum across streams, **concurrent subagents sum naturally**.
    - **Hold-While-Generating (No Fake Decay!)**:
-     - If an agent in scope is currently `state === 'working'` and a previous step completed during this working run (or within 30s), **hold** the most recent step/window `tok/s` rather than decaying toward zero during a long 45-second generation, and expose `generatingSinceMs` (timestamp of last event or `stateStartedAt`) so the panel renders `LIVE · generating <RelativeTime at={generatingSinceMs} format="duration" />`.
+     - If an agent in scope is currently `state === 'working'` and a previous step completed during this working run (or within 30s), the hero is the window that **ends at the newest finished step** (not at `nowMs`), held until the next step lands rather than decaying toward zero during a long 45-second generation, and expose `generatingSinceMs` (timestamp of last event or `stateStartedAt`) so the panel renders `LIVE · generating <RelativeTime at={generatingSinceMs} format="duration" />`.
    - **When Idle (`no agent working`)**:
      - Mode switches to `'LAST_TURN'` and displays **`lastTurnTokPerSec`**: ratio-of-sums `Σ out / Σ (tEnd - tStart)` across the most recent active turn's events (or `'IDLE'` / `0` if the session has zero completed generation events).
 4. **Peak Speed (`peakOutputTokPerSec`)**:

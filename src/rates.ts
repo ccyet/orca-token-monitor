@@ -49,19 +49,30 @@ export function streamSpeed(events: readonly RateEvent[], nowMs: number, windowM
 }
 
 /**
- * Wall-clock window throughput across streams: Σ out of events that ended in `(at - W, at]`,
- * divided by W, or by the time since the earliest such event started when that is shorter
- * (at least 1 s). Parallel streams add up.
+ * The part of a step's output that falls inside a window starting at `loMs`, in whole tokens. A step
+ * is logged once, when it ends, so its output is spread evenly over `[startMs, endMs]`: a step that
+ * began before the window contributes only the share generated inside it. Without this a 110 s
+ * step that ends now would put all of its output into the last 10 s and read eleven times too fast.
+ */
+export function outInWindow(startMs: number, endMs: number, out: number, loMs: number): number {
+  return startMs >= loMs ? out : Math.round((out * (endMs - loMs)) / (endMs - startMs))
+}
+
+/**
+ * Wall-clock window throughput across streams: Σ output generated inside `(at - W, at]` by the
+ * steps that ended in it (see `outInWindow`), divided by W, or by the time since the earliest such
+ * step started when that is shorter (at least 1 s). Parallel streams add up.
  */
 export function windowThroughput(streams: readonly (readonly RateEvent[])[], atMs: number, nowMs: number, windowMs = AGG_WINDOW_MS): { tps: number; count: number } {
   let out = 0
   let count = 0
   let minStart = Number.POSITIVE_INFINITY
+  const lo = atMs - windowMs
   for (const events of streams)
     for (const e of events) {
-      if (e.tEndMs < atMs - windowMs || e.tEndMs > atMs || !isRateValid(e, nowMs)) continue
+      if (e.tEndMs < lo || e.tEndMs > atMs || !isRateValid(e, nowMs)) continue
       count++
-      out += e.out
+      out += outInWindow(e.tStartMs, e.tEndMs, e.out, lo)
       if (e.tStartMs < minStart) minStart = e.tStartMs
     }
   if (count === 0) return { tps: 0, count: 0 }
@@ -173,7 +184,7 @@ export type RateResult = {
   mode: RateMode
   /** What the hero shows: live, held, or last-turn tok/s; null renders `—`. */
   tps: number | null
-  /** Pure 10 s window throughput; exactly 0 when no event ended in the window. */
+  /** Pure 10 s window throughput at `nowMs`; exactly 0 when no event ended in the window. */
   live: number
   peak: number | null
   /** When the current generation wait began, while an agent is working. */
@@ -202,8 +213,9 @@ export function computeRates(input: RateInput): RateResult {
   if (input.workingCount > 0) {
     const since = input.workingSinceMs
     const genSince = latest && (since === null || latest.tEndMs >= since) ? latest.tEndMs : since
-    if (win.count > 0) return { ...base, mode: 'LIVE', tps: win.tps, generatingSinceMs: genSince }
-    // Hold the most recent window while the agent keeps generating: no fake decay.
+    // The logs only reach the newest finished step: the step being generated now is unknown, not
+    // zero. So the hero is the window that ends at that step, and it stays put until the next step
+    // lands, instead of sinking for 10 s and then jumping back.
     const recent = latest !== null && ((since !== null && latest.tEndMs >= since) || nowMs - latest.tEndMs <= HOLD_RECENT_MS)
     if (recent && latest) {
       const held = windowThroughput(lists, latest.tEndMs, nowMs)

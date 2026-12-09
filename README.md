@@ -129,9 +129,11 @@ protocol.ts the typed panel ↔ worker contract and snapshot shape
 
 All rates use event timestamps from the transcripts, never the time the plugin read them, so
 attaching to an old 100 MB transcript can never show a spike: its events fall outside every live
-window. The hero number is the sum of output over the last 10 s across all streams (parallel
-subagents add up). While an agent works but no step has finished, the last window's rate is held
-and "Generating · <duration>" counts up; there is no fake decay. The moment no agent is working, the hero
+window. The hero number is the output generated in the 10 s that end at the newest finished step,
+across all streams (parallel subagents add up). A step is logged once, when it ends, so its output is
+spread evenly over its own duration and only the share inside the window counts: a 110 s thinking
+step reads at its real speed, not eleven times faster. While an agent works, that window is held
+until the next step lands and "Generating · <duration>" counts up; there is no fake decay. The moment no agent is working, the hero
 switches to the last turn: Σ output / Σ step time over every stream that took part in it. The last
 turn and the peak are checkpointed, so an idle session reopened by a fresh worker keeps them. Speeds are end-to-end per step, including time to first token.
 

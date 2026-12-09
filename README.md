@@ -13,8 +13,20 @@ the panel is closed.
 ## Install
 
 ```sh
-orca plugin install ccyet/orca-token-monitor
+orca plugin install ccyet.token-monitor
 ```
+
+This installs from the Orca community plugin catalog (or search **Token Monitor** under
+Settings → Plugins). A catalog install follows the catalog, so new versions arrive on their own.
+
+To update by hand:
+
+```sh
+orca plugin update ccyet.token-monitor
+```
+
+You can also install straight from Git with `orca plugin install ccyet/orca-token-monitor`; that
+picks the newest version tag, and `orca plugin update` moves it to the next one.
 
 ### Development
 

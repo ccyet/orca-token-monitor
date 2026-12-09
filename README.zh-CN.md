@@ -24,21 +24,35 @@
 
 ## 安装
 
-### 通过 Orca CLI 安装
+### 从插件库安装（推荐）
+
+```sh
+orca plugin install ccyet.token-monitor
+```
+
+也可以在 Orca 客户端 **Settings → Plugins** 里搜索 **Token Monitor** 安装。插件已收录在 Orca 社区插件库，从插件库安装的版本会跟随插件库，新版本发布后自动更新。
+
+手动更新：
+
+```sh
+orca plugin update ccyet.token-monitor
+```
+
+### 从 Git 地址安装
 
 ```sh
 orca plugin install ccyet/orca-token-monitor
 ```
 
-### 通过 Orca 客户端安装
-
-打开 **Settings → Plugins → Add plugin → From a Git URL…**，粘贴：
+或在客户端打开 **Settings → Plugins → Add plugin → From a Git URL…**，粘贴：
 
 ```text
-https://github.com/ccyet/orca-token-monitor#v0.2.1
+https://github.com/ccyet/orca-token-monitor
 ```
 
-确认所需权限后启用即可。收录完成后亦可直接在 Orca 插件市场搜索 **Token Monitor** 安装（收录状态页：<https://orca.dev/plugins/ccyet/orca-token-monitor>）。
+不写版本时安装最新的版本标签，之后用 `orca plugin update` 移到更新的标签。
+
+两种方式都需要确认所需权限后才会启用。
 
 > 需要 **Orca 1.4.259 或更高版本**（`history:read` 引入于 1.4.259；`agents.list({ workspaceId })` 使用 Host API 1.10）。
 
